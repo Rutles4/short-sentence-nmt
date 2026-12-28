@@ -92,51 +92,6 @@ python -m nmt.translate --checkpoint artifacts/lstm-baseline/best.pt --text "Tha
 
 该次全量训练使用 Python 3.10.19 和 PyTorch 2.1.2（CUDA 12.1）。推荐环境 PyTorch 2.10.0（CUDA 12.8）另行验证了小样本训练、checkpoint 加载和推理。
 
-## 统一测试评测与误差分析
-
-完成数据预处理后，在仓库根目录运行[评测入口](nmt/evaluate.py)。第一条使用仓库自带的基线。第二条需要 B、C 按下文训练命令提供各自的最佳权重，且 C 的模型实现已合入。
-
-```sh
-python -m nmt.evaluate --checkpoint artifacts/lstm-baseline/best.pt --device cpu --output runs/baseline-eval
-python -m nmt.evaluate --checkpoint artifacts/lstm-baseline/best.pt runs/lstm_attention/best.pt runs/transformer/best.pt --device cpu --output runs/comparison
-```
-
-每个模型对每个英文源句只做一次贪心解码，批大小 64，最多生成 64 个 token。程序按 manifest 校验测试集和权重内分词器的 SHA-256。保留同一英文对应的全部中文参考，缺少的参考列用 None 补齐，沿用验证阶段的 SacreBLEU 2.5.1 默认 CHRF。英文词数按空白切分，整体和各档分别计算 corpus chrF。整体分数由全部预测直接计算，不能用三档分数取平均代替。
-
-| 英文词数 | 源句数 | A 固定向量 | B 加性注意力 | C Transformer |
-|---|---:|---:|---:|---:|
-| 全部 | 3,019 | 10.47 | — | — |
-| 1–5 | 1,206 | 13.14 | — | — |
-| 6–7 | 1,150 | 10.38 | — | — |
-| ≥8 | 663 | 8.18 | — | — |
-
-![固定向量 LSTM 在不同英文句长下的测试集 chrF](artifacts/evaluation/comparison.svg)
-
-短句档到长句档下降了 4.96 分。长句需要保留更多修饰语和实体，单个固定向量可能损失细节。句长还会伴随词汇和句式变化，仅凭这组数据无法确认下降的原因。表中空位表示缺少完整训练权重。拿到权重后，逐档看 B 减 A 的分差，尤其检查长句中的信息遗漏是否减少。C 同时改变了编码和解码结构，单独作为架构对照。
-
-输出目录下的 [summary.json](artifacts/evaluation/summary.json) 记录完整分数、指标签名、参数量和哈希。[scores.md](artifacts/evaluation/scores.md) 和 comparison.svg 随传入模型一起生成。[predictions.jsonl](artifacts/evaluation/predictions.jsonl) 每行保留源句、全部参考、原作者署名和各模型译文。按英文原句 UTF-8 的 SHA-256 升序，每档固定取前五句写入 [samples.jsonl](artifacts/evaluation/samples.jsonl)，抽样与模型输出无关。
-
-### 固定样例核对
-
-下表摘自上述 15 句，参考译文及 Tatoeba 原作者署名见样例文件。错误类型可重叠，样例用于定位问题，不据此估计全测试集的错误率。
-
-| 词数档 | 英文 | 参考译文 | A 的输出 | 核对结果 |
-|---|---|---|---|---|
-| 1–5 | Where's the telephone book? | 电话簿在哪里？ | 电话号码? | 把电话簿译成电话号码，丢了地点疑问。 |
-| 1–5 | The weather looks good today. | 今天天气好像不错。 | 太阳好。 | 漏了今天和语气词，天气缩成了太阳。 |
-| 6–7 | Our teacher comes to school by car. | 我们老师开车来学校。 | 去年纪去学校去学校。 | 重复“去学校”，老师和交通方式都消失了。 |
-| 6–7 | Tom doesn't even have a driver's license. | 汤姆甚至没有驾驶证。 | 汤姆没有钱不够了。 | 保留了否定词，却把驾驶证换成钱，还叠加了“不够”。 |
-| ≥8 | There are only three girls in the class. | 这个班只有三个女生。 | 火车上有个人有很多人。 | 漏译 three 和 only，把班级换成火车，两个存在句拼接在一起。 |
-| ≥8 | It is extremely hot and humid in Bali in December. | 12月份巴厘岛极其炎热和潮湿。 | 日本人在日本中受伤了很多人。 | 巴厘岛变成日本，月份和天气丢失，末尾又多出“很多人”。 |
-
-### 干净检出复现记录
-
-完成上文的数据预处理并激活虚拟环境后，在项目根目录运行 `python verify_evaluation.py` 即可[复核已有基线](verify_evaluation.py)。脚本在临时目录用 CPU 重跑评测，检查训练集、验证集与测试集之间是否有测试源句重叠，核对逐句参考和固定样例，再独立构造多参考输入重算各档 chrF。最后将五个输出文件与仓库记录逐一比较。全部显示 `PASS` 且退出码为 0 表示该快照的基线复现成功。这个检查仅覆盖 A 的正式权重。
-
-从提交 `ee12892` 创建独立副本，加入本次评测入口，在 Windows CPU、Python 3.11.16、PyTorch 2.10.0 下执行。使用上文指定快照，切分源句数及句对数与表格一致。按上文小规模命令训练 A，另加 `--model lstm_attention` 并更换运行目录训练 B。两者均完成 1 轮，验证集 chrF 分别为 0.70 和 0.63，两个权重在同一次评测中均完成 3,019 句解码。该步骤仅检查流程。
-
-正式评测加载已有的第 20 轮基线，测试 chrF 为 10.471455。单句推理输入 `Thank you very much.` 得到“非常感谢!”。本次未重训完整基线。当前检出缺少 B 的正式权重和 C 的实现及权重，尚不能给出三模型完整对照。
-
 ## 模型设计
 
 编码器和解码器各用一层 LSTM，词嵌入维度 128，隐藏维度 192。编码器的最终隐藏状态和细胞状态用于初始化解码器。固定的编码摘要与每步的目标词嵌入拼接后送入解码器。训练用右移目标序列做 teacher forcing，交叉熵忽略 padding。推理从 BOS 开始做贪心解码，遇到 EOS 结束。
